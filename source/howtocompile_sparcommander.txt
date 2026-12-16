@@ -1,0 +1,17 @@
+compilation in windows 11 powershell:
+
+put all .ps1 files and the ico file into one folder.
+Then open powershell as administrator.
+Then edit the commands below for your specific folder location in the cd commnad.
+Then copy the command list, and paste it into powershell, then press enter.
+
+e:
+cd E:\projects\spar_commander\build
+powershell -ExecutionPolicy Bypass -File .\Build-SparCommander_part1.ps1
+powershell -ExecutionPolicy Bypass -File .\Build-SparCommander_part2.ps1
+powershell -ExecutionPolicy Bypass -File .\Build-SparCommander_part3.ps1
+powershell -ExecutionPolicy Bypass -File .\Build-SparCommander_part4.ps1
+powershell -ExecutionPolicy Bypass -File .\Build-SparCommander_part5.ps1
+powershell -ExecutionPolicy Bypass -File .\Build-SparCommander_part6.ps1
+powershell -ExecutionPolicy Bypass -File .\Build-SparCommander_part7.ps1
+powershell -ExecutionPolicy Bypass -File .\Build-SparCommander_part8.ps1 -Run
