@@ -533,28 +533,53 @@ impl SparCommanderApp {
     fn recompute_nyquist_readouts(&mut self) {
         self.readout_lines.clear();
         let nyq = self.nyquist_ghz.max(1e-6);
+        let spec = self.selected_spec;
+        let lcurve = self.selected_limit_curve;
 
         let limit_at_nyq = evaluate_limit_value(
-            self.selected_spec, self.selected_limit_curve, &self.jesd_cfg,
+            spec, lcurve, &self.jesd_cfg,
             &self.target_z_cfg, &self.single_via_cfg, &self.link_budget_cfg,
             &self.user_limit_pts, nyq, nyq,
         );
 
-        let mut worst_margin: Option<(f64, String, bool, Option<f64>)> = None;
-        let metric_tag = if self.selected_spec == SpecStandard::TargetImpedance {
-            "Z_MAR"
-        } else if self.selected_spec == SpecStandard::SingleVia {
-            "VIA_RL_MAR"
+        let mut worst_margin: Option<(f64, f64, f64, String, bool)> = None;
+        let metric_tag = if spec == SpecStandard::TargetImpedance {
+            "Z_MAR_MIN"
+        } else if spec == SpecStandard::SingleVia {
+            "VIA_RL_MAR_MIN"
         } else {
-            match self.selected_limit_curve {
-                LimitCurveType::DiffIl | LimitCurveType::SeIl => "IL_MAR",
-                LimitCurveType::DiffRl | LimitCurveType::SeRl => "RL_MAR",
-                LimitCurveType::DiffIld | LimitCurveType::SeIld => "ILD_MAR",
-                LimitCurveType::DiffIcr | LimitCurveType::SeIcr => "ICR_MAR",
+            match lcurve {
+                LimitCurveType::DiffIl | LimitCurveType::SeIl => "IL_MAR_MIN",
+                LimitCurveType::DiffRl | LimitCurveType::SeRl => "RL_MAR_MIN",
+                LimitCurveType::DiffIld | LimitCurveType::SeIld => "ILD_MAR_MIN",
+                LimitCurveType::DiffIcr | LimitCurveType::SeIcr => "ICR_MAR_MIN",
             }
         };
 
         let fmax_pdn_ghz = (self.target_z_cfg.f_max_mhz / 1000.0).max(1e-9);
+        let (min_eval_f, max_eval_f) = if spec == SpecStandard::UserDefined && self.user_limit_pts.len() >= 2 {
+            let lo = self.user_limit_pts.iter().map(|p| p.freq_ghz).fold(f64::INFINITY, f64::min);
+            let hi = self.user_limit_pts.iter().map(|p| p.freq_ghz).fold(f64::NEG_INFINITY, f64::max);
+            (lo, hi)
+        } else if spec.is_standard_channel_spec() {
+            (0.005, f64::INFINITY)
+        } else {
+            (0.0, f64::INFINITY)
+        };
+
+        let eval_margin = |val: f64, lim: f64| -> f64 {
+            if spec == SpecStandard::SingleVia {
+                lim - val
+            } else {
+                match lcurve {
+                    LimitCurveType::DiffIl | LimitCurveType::SeIl => val - lim,
+                    LimitCurveType::DiffRl | LimitCurveType::SeRl => lim - val,
+                    LimitCurveType::DiffIld | LimitCurveType::SeIld => lim.abs() - val.abs(),
+                    LimitCurveType::DiffIcr | LimitCurveType::SeIcr => val - lim,
+                }
+            }
+        };
+
         let mut curve_lines = Vec::new();
 
         for ds in &self.display_cache {
@@ -563,7 +588,7 @@ impl SparCommanderApp {
                 if !ds.visible[ci] { continue; }
                 let label = &ds.labels[ci];
 
-                if self.selected_spec == SpecStandard::TargetImpedance && ds.kind == DatasetKind::Impedance {
+                if spec == SpecStandard::TargetImpedance && ds.kind == DatasetKind::Impedance {
                     let pts = ds.curve_xy_for_display(ci);
                     let mut peak_z = f64::NEG_INFINITY;
                     let mut peak_f_ghz = 0.0;
@@ -577,34 +602,67 @@ impl SparCommanderApp {
                         let name_tag = format!("{} [{}]", label, ds.name);
                         curve_lines.push(format!("{}(max<=Fmax)={}@{:.2}M", label, format_impedance_ohms(peak_z), peak_f_ghz * 1e3));
                         match &worst_margin {
-                            None => worst_margin = Some((margin, name_tag, true, Some(peak_f_ghz * 1e3))),
-                            Some((best_m, _, _, _)) if margin < *best_m => worst_margin = Some((margin, name_tag, true, Some(peak_f_ghz * 1e3))),
+                            None => worst_margin = Some((margin, peak_f_ghz, self.target_z_cfg.target_z_ohms, name_tag, true)),
+                            Some((best_m, _, _, _, _)) if margin < *best_m => {
+                                worst_margin = Some((margin, peak_f_ghz, self.target_z_cfg.target_z_ohms, name_tag, true));
+                            }
                             _ => {}
                         }
                     }
-                } else if let Some(val) = ds.value_at_freq_ghz(ci, nyq) {
-                    if ds.kind == DatasetKind::Impedance {
-                        curve_lines.push(format!("{}@NYQ={}", label, format_impedance_ohms(val)));
-                    } else {
-                        curve_lines.push(format!("{}@NYQ={:.2}dB", label, val));
+                } else {
+                    if let Some(val_nyq) = ds.value_at_freq_ghz(ci, nyq) {
+                        if ds.kind == DatasetKind::Impedance {
+                            curve_lines.push(format!("{}@NYQ={}", label, format_impedance_ohms(val_nyq)));
+                        } else {
+                            curve_lines.push(format!("{}@NYQ={:.2}dB", label, val_nyq));
+                        }
                     }
 
-                    if let Some(lim) = limit_at_nyq {
-                        if ds.kind != DatasetKind::Impedance {
-                            let margin = if self.selected_spec == SpecStandard::SingleVia {
-                                lim - val
-                            } else {
-                                match self.selected_limit_curve {
-                                    LimitCurveType::DiffIl | LimitCurveType::SeIl => val - lim,
-                                    LimitCurveType::DiffRl | LimitCurveType::SeRl => lim - val,
-                                    LimitCurveType::DiffIld | LimitCurveType::SeIld => lim.abs() - val.abs(),
-                                    LimitCurveType::DiffIcr | LimitCurveType::SeIcr => val - lim,
+                    if spec != SpecStandard::None
+                        && spec != SpecStandard::TargetImpedance
+                        && ds.kind != DatasetKind::Impedance
+                    {
+                        let pts = ds.curve_xy_for_display(ci);
+                        let mut curve_min_m = f64::INFINITY;
+                        let mut curve_min_f = nyq;
+                        let mut curve_min_lim = 0.0;
+
+                        for p in &pts {
+                            if p[0] < min_eval_f || p[0] > max_eval_f || !p[0].is_finite() || !p[1].is_finite() {
+                                continue;
+                            }
+                            if let Some(lim) = evaluate_limit_value(
+                                spec, lcurve, &self.jesd_cfg,
+                                &self.target_z_cfg, &self.single_via_cfg, &self.link_budget_cfg,
+                                &self.user_limit_pts, nyq, p[0],
+                            ) {
+                                let m = eval_margin(p[1], lim);
+                                if m < curve_min_m {
+                                    curve_min_m = m;
+                                    curve_min_f = p[0];
+                                    curve_min_lim = lim;
                                 }
-                            };
+                            }
+                        }
+
+                        if nyq >= min_eval_f && nyq <= max_eval_f {
+                            if let (Some(val_nyq), Some(lim_nyq)) = (ds.value_at_freq_ghz(ci, nyq), limit_at_nyq) {
+                                let m_nyq = eval_margin(val_nyq, lim_nyq);
+                                if m_nyq < curve_min_m {
+                                    curve_min_m = m_nyq;
+                                    curve_min_f = nyq;
+                                    curve_min_lim = lim_nyq;
+                                }
+                            }
+                        }
+
+                        if curve_min_m.is_finite() {
                             let name_tag = format!("{} [{}]", label, ds.name);
                             match &worst_margin {
-                                None => worst_margin = Some((margin, name_tag, false, None)),
-                                Some((best_m, _, _, _)) if margin < *best_m => worst_margin = Some((margin, name_tag, false, None)),
+                                None => worst_margin = Some((curve_min_m, curve_min_f, curve_min_lim, name_tag, false)),
+                                Some((best_m, _, _, _, _)) if curve_min_m < *best_m => {
+                                    worst_margin = Some((curve_min_m, curve_min_f, curve_min_lim, name_tag, false));
+                                }
                                 _ => {}
                             }
                         }
@@ -613,20 +671,35 @@ impl SparCommanderApp {
             }
         }
 
-        if let Some((wm, who, is_ohms, peak_mhz)) = worst_margin {
+        if let Some((wm, wf_ghz, wlim, who, is_ohms)) = worst_margin {
             if is_ohms {
                 let sign_str = if wm >= 0.0 { "+" } else { "-" };
                 self.readout_lines.push(format!(
                     "{}(<= {:.1}M)={}{} @ {:.2}M ({})",
-                    metric_tag, self.target_z_cfg.f_max_mhz, sign_str, format_impedance_ohms(wm.abs()), peak_mhz.unwrap_or(0.0), who
+                    metric_tag, self.target_z_cfg.f_max_mhz, sign_str, format_impedance_ohms(wm.abs()), wf_ghz * 1e3, who
                 ));
             } else {
-                self.readout_lines.push(format!("{}@NYQ={:+.2}dB ({})", metric_tag, wm, who));
+                self.readout_lines.push(format!(
+                    "{}={:+.2}dB @ {} ({})",
+                    metric_tag, wm, format_freq_ghz(wf_ghz), who
+                ));
             }
             self.readout_lines.push("--------------------------------".into());
-        }
 
-        if self.selected_spec == SpecStandard::TargetImpedance {
+            if spec == SpecStandard::TargetImpedance {
+                self.readout_lines.push(format!(
+                    "TARGET_Z(<= {:.1}M)={}",
+                    self.target_z_cfg.f_max_mhz, format_impedance_ohms(self.target_z_cfg.target_z_ohms)
+                ));
+            } else {
+                let mut lim_line = format!("LIMIT@{}={:.2}dB", format_freq_ghz(wf_ghz), wlim);
+                if let Some(lim_nyq) = limit_at_nyq {
+                    lim_line.push_str(&format!(" | @NYQ={:.2}dB", lim_nyq));
+                }
+                self.readout_lines.push(lim_line);
+            }
+            self.readout_lines.push("--------------------------------".into());
+        } else if spec == SpecStandard::TargetImpedance {
             self.readout_lines.push(format!(
                 "TARGET_Z(<= {:.1}M)={}",
                 self.target_z_cfg.f_max_mhz, format_impedance_ohms(self.target_z_cfg.target_z_ohms)
@@ -639,7 +712,7 @@ impl SparCommanderApp {
 
         for line in curve_lines { self.readout_lines.push(line); }
 
-        if let Some(note) = spec_limit_provenance_note(self.selected_spec, self.selected_limit_curve, &self.jesd_cfg) {
+        if let Some(note) = spec_limit_provenance_note(spec, lcurve, &self.jesd_cfg) {
             self.readout_lines.push("--------------------------------".into());
             self.readout_lines.push(note);
         }
@@ -658,7 +731,6 @@ impl SparCommanderApp {
             if !self.deltal_result_msg.is_empty() { self.readout_lines.push(self.deltal_result_msg.clone()); }
         }
     }
-
     fn init_port_renumber_dialog(&mut self) {
         if let Some(ds) = self.current_matrix_dataset().cloned() {
             self.renumber_map = (0..ds.num_ports).collect();

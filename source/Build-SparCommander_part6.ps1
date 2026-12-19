@@ -414,7 +414,7 @@ impl eframe::App for SparCommanderApp {
             });
 
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Limit:").strong());
+                ui.label(RichText::new("Limit Standard:").strong());
                 let prev_spec = self.selected_spec;
                 egui::ComboBox::from_id_salt("limit_std_combo")
                     .selected_text(self.selected_spec.label())
