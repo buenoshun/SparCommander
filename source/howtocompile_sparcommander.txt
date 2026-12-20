@@ -1,5 +1,13 @@
 compilation in windows 11 powershell:
 
+Build tools need to be installed, to be able to compile on Windows 11 computer:
+Open powersheell (run as admin)
+# 1. Install Visual Studio C++ Build Tools (choose "Desktop development with C++") by command:
+  winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+# 2. Install Rust by command:
+  winget install Rustlang.Rustup
+
+To compile this project:
 put all .ps1 files and the ico file into one folder.
 Then open powershell as administrator.
 Then edit the commands below for your specific folder location in the cd commnad.
